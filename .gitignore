@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.vercel/
+.env
+.env.*
+.npmrc
+*.log
+*.tsbuildinfo
+coverage/
+*.pem
+*.key
+.DS_Store
