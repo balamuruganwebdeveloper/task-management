@@ -1,5 +1,5 @@
-import type { Project } from "../app/project-model";
-import type { Task } from "../app/task-model";
+import type { Project } from "../../app/project-model";
+import type { Task } from "../../app/task-model";
 
 export type { Project, Task };
 export type Layout = "board" | "list" | "calendar";

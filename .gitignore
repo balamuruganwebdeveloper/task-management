@@ -1,12 +1,14 @@
 node_modules/
 dist/
-.vercel/
 .env
 .env.*
+!.env.example
+.neon
 .npmrc
 *.log
 *.tsbuildinfo
 coverage/
+.node-preview/
 *.pem
 *.key
 .DS_Store
