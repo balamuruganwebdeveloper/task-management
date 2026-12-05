@@ -30,6 +30,13 @@ const sessionSecret = randomBytes(48).toString("base64url");
 const lifecycle = new AbortController();
 
 class SmokeFailure extends Error {}
+function safeErrorCodes(error: unknown): string {
+  if (!error || typeof error !== "object") return "unknown";
+  const value = error as { code?: unknown; errors?: unknown[] };
+  const candidates = [value.code, ...(Array.isArray(value.errors) ? value.errors.map(item => item && typeof item === "object" ? (item as { code?: unknown }).code : undefined) : [])];
+  const codes = [...new Set(candidates.filter((code): code is string => typeof code === "string" && /^[A-Z0-9_]{2,64}$/.test(code)))];
+  return codes.length ? codes.join(", ") : "unknown";
+}
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new SmokeFailure(message);
 }
@@ -180,7 +187,7 @@ async function main() {
     validateSchema(generatedSchema);
     database = createDatabase(config);
 
-    stage = "live Neon TLS and isolated schema setup";
+    stage = "live Neon connection and verified TLS";
     const tlsClient = await database.connect();
     try {
       // Inspect the client-facing TLS socket, because Neon terminates TLS at its
@@ -189,6 +196,7 @@ async function main() {
       ensure(socket?.encrypted === true && socket.authorized === true, "The real pg client did not establish an authorized TLS socket.");
       await tlsClient.query("SELECT 1");
     } finally { tlsClient.release(); }
+    stage = "isolated schema creation and migration";
     const before = await database.query("SELECT 1 FROM pg_namespace WHERE nspname = $1", [generatedSchema]);
     ensure(before.rows.length === 0, "The generated schema already exists; refusing to use or remove it.");
     checkNotInterrupted();
@@ -290,7 +298,7 @@ async function main() {
     ensure(JSON.stringify(loggedIn.preferences) === JSON.stringify(desiredPreferences), "Saved preferences disappeared after logout and login.");
     pass("logout revokes replayed cookies and a fresh login restores persisted account data");
   } catch (error) {
-    failure = error instanceof SmokeFailure ? `${stage}: ${error.message}` : `${stage} failed; connection details and sensitive output are withheld.`;
+    failure = error instanceof SmokeFailure ? `${stage}: ${error.message}` : `${stage} failed (error code: ${safeErrorCodes(error)}); connection details and sensitive output are withheld.`;
   } finally {
     clearTimeout(timeout);
     const stopped = await stopChild(child).catch(() => false);
