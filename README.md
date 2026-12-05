@@ -20,7 +20,7 @@ npm test
 | `npm start` | Run the compiled API. The database must already be migrated. |
 | `npm run dev` | Run the TypeScript API directly for local development. |
 | `npm run db:migrate` | Apply pending application migrations with the compiled migration runner. Build first. |
-| `npm test` | Run 21 HTTP integration checks against an isolated PGlite PostgreSQL engine. No Neon credentials are needed. |
+| `npm test` | Run 26 HTTP integration checks against an isolated PGlite PostgreSQL engine. No Neon credentials are needed. |
 | `npm run test:neon` | After building and configuring the database, run the compiled API against real Neon in a new temporary schema, test persisted auth/data across a restart, and clean up only that test schema. |
 
 Runtime, migration, and live-test commands load `.env` and then `.env.local` if those files exist. Values injected into the process by Render take priority over both files. On Render, configure secrets in the service environment; do not commit an environment file.
@@ -148,7 +148,7 @@ Use a development database or schema for local work. Production cookies and the 
 
 The isolated integration suite covers authentication, cookies, CSRF/Origin checks, session revocation and expiry, account isolation, task/project operations, concurrency, transaction rollback, import validation, migration isolation, and persisted rate limits. A passing isolated test does not establish live Neon or Render connectivity.
 
-During local preparation, `npm run build` and all 21 isolated HTTP checks passed. The local direct-Neon attempt encountered `EAI_AGAIN` under the execution environment's network restrictions. That attempt did not verify the database credentials, perform a successful live test, or establish live connectivity. The initial Render build is where the live checks must produce their own evidence; the presence of the Blueprint is not a passing test result.
+During local preparation, `npm run build` and all 26 isolated HTTP checks passed. The local direct-Neon attempt encountered `EAI_AGAIN` under the execution environment's network restrictions. That attempt did not verify the database credentials, perform a successful live test, or establish live connectivity. The initial Render build is where the live checks must produce their own evidence; the presence of the Blueprint is not a passing test result.
 
 `npm run test:neon` requires a real direct `.neon.tech` database endpoint with verified TLS and schema-creation permission. It claims a random `daymark_verify_*` schema, checks the actual TLS socket, migrates and starts the compiled API, exercises registration/session/project/task/preferences data, restarts the process, verifies persistence and logout revocation, then removes only the namespace it successfully created. It does not test the deployed Vercel-to-Render proxy and never uses `PG_SCHEMA` as its cleanup target.
 

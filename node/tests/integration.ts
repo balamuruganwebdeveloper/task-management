@@ -9,9 +9,11 @@ import { AUTH_RATE_LIMITS } from "../server/auth";
 import { loadConfig, type AppConfig } from "../server/config";
 import { runMigrations } from "../server/migrate";
 import type { Database } from "../server/types";
+import { bulkSchema, createTaskSchema, patchTaskSchema, uuidSchema } from "../server/workspace-validation";
 import type { Project, SessionResponse, Task, UserPreferences, WorkspaceResponse } from "../shared/contracts";
 import type { TaskDraft } from "../../app/task-model";
-import { MAX_BACKUP_BYTES, type ImportPreview, type WorkspaceBackup } from "../../app/backup-model";
+import { BackupValidationError, MAX_BACKUP_BYTES, MAX_BACKUP_PROJECTS, MAX_BACKUP_TASKS, parseWorkspaceBackup, type ImportPreview, type WorkspaceBackup } from "../../app/backup-model";
+import { MAX_BULK_TASKS } from "../../app/bulk-model";
 import { createTestDatabase } from "./pglite-database";
 
 type AuthenticatedSession = Extract<SessionResponse, { authenticated: true }>;
@@ -188,6 +190,60 @@ export async function runIntegrationTests(): Promise<{ passed: number }> {
       assert.throws(() => loadConfig({ ...base, DATABASE_URL_UNPOOLED: "postgres://test:test@ep-example.us-east-2.aws.neon.tech/test", PG_SSL: "disable" }), /verified TLS/);
       assert.throws(() => loadConfig({ NODE_ENV: "test", DATABASE_URL: "postgres://test:test@localhost/test", SERVE_FRONTEND: "yes" }), /true or false/);
     });
+
+    await check("UUID-shaped identifiers keep legacy acceptance and normalization", async () => {
+      const legacyId = "12345678-ABCD-1234-1234-1234567890AB";
+      assert.equal(uuidSchema.parse(legacyId), legacyId.toLowerCase());
+      assert.equal(uuidSchema.safeParse("not-a-record-identifier").success, false);
+    });
+
+    await check("constrained arrays reject oversized inputs before inspecting their elements", async () => {
+      function probeEntries(length: number) {
+        let reads = 0;
+        // Non-enumerable fields let backup byte checks serialize without reading
+        // the probe. Zod must read this schema field when it validates an element.
+        const entry = Object.defineProperty({}, "id", { get: () => { reads += 1; return null; } });
+        return { entries: Array.from({ length }, () => entry), reads: () => reads };
+      }
+      const cases = [
+        { name: "task creation subtasks", maximum: 40, path: ["subtasks"],
+          parse: (entries: unknown[]) => createTaskSchema.safeParse({ id: randomUUID(), title: "Bounded checklist", subtasks: entries }) },
+        { name: "task update subtasks", maximum: 40, path: ["subtasks"],
+          parse: (entries: unknown[]) => patchTaskSchema.safeParse({ version: 1, subtasks: entries }) },
+        { name: "bulk selection", maximum: MAX_BULK_TASKS, path: ["items"],
+          parse: (entries: unknown[]) => bulkSchema.safeParse({ items: entries, action: { type: "delete" } }) },
+      ];
+      for (const test of cases) {
+        const oversized = probeEntries(test.maximum + 1);
+        const result = test.parse(oversized.entries);
+        assert(!result.success, `${test.name} must reject its maximum plus one`);
+        assert.deepEqual(result.error.issues.map(({ code, path }) => ({ code, path })), [{ code: "too_big", path: test.path }], `${test.name} must produce only the size issue`);
+        assert.equal(oversized.reads(), 0, `${test.name} must reject before walking its elements`);
+        const withinBound = probeEntries(1);
+        assert.equal(test.parse(withinBound.entries).success, false);
+        assert(withinBound.reads() > 0, `${test.name} must validate elements when within its size bound`);
+      }
+
+      const project = backupProject("Bounded backup");
+      const task = backupTask(project, "Bounded backup checklist");
+      const backup: WorkspaceBackup = { app: "Daymark", schemaVersion: 2, exportedAt: STAMP, projects: [], tasks: [], trash: [] };
+      const backupCases = [
+        { name: "backup projects", maximum: MAX_BACKUP_PROJECTS, parse: (entries: unknown[]) => parseWorkspaceBackup({ ...backup, projects: entries }) },
+        { name: "backup tasks", maximum: MAX_BACKUP_TASKS, parse: (entries: unknown[]) => parseWorkspaceBackup({ ...backup, tasks: entries }) },
+        { name: "backup Trash", maximum: MAX_BACKUP_TASKS, parse: (entries: unknown[]) => parseWorkspaceBackup({ ...backup, trash: entries }) },
+        { name: "backup subtasks", maximum: 40,
+          parse: (entries: unknown[]) => parseWorkspaceBackup({ ...backup, projects: [project], tasks: [{ ...task, subtasks: entries }] }) },
+      ];
+      for (const test of backupCases) {
+        const oversized = probeEntries(test.maximum + 1);
+        assert.throws(() => test.parse(oversized.entries), BackupValidationError, `${test.name} must reject its maximum plus one`);
+        assert.equal(oversized.reads(), 0, `${test.name} must reject before walking its elements`);
+        const withinBound = probeEntries(1);
+        assert.throws(() => test.parse(withinBound.entries), BackupValidationError);
+        assert(withinBound.reads() > 0, `${test.name} must validate elements when within its size bound`);
+      }
+    });
+
     await check("migrations are idempotent and isolated from public tables", async () => {
       const unready = await startServer(database, config);
       try {
@@ -345,6 +401,54 @@ export async function runIntegrationTests(): Promise<{ passed: number }> {
       await expect(alice, "PATCH", `/api/tasks/${restored.id}`, 409, { version: restored.version, title: "Still archived" });
       aliceProject = (await expect<{ project: Project }>(alice, "PATCH", `/api/projects/${aliceProject.id}`, 200, { version: aliceProject.version, archived: false })).body.project;
       aliceTask = restored;
+    });
+
+    await check("minimal project and task creation retain their field defaults", async () => {
+      const projectId = randomUUID();
+      const project = (await expect<{ project: Project }>(alice, "POST", "/api/projects", 201, { id: projectId, name: "Creation defaults" })).body.project;
+      const { createdAt: _projectCreatedAt, updatedAt: _projectUpdatedAt, ...projectFields } = project;
+      assert.deepEqual(projectFields, { id: projectId, name: "Creation defaults", description: "", color: "violet", targetDate: null, archivedAt: null, version: 1 });
+
+      const taskId = randomUUID();
+      const result = (await expect<TaskResponse>(alice, "POST", "/api/tasks", 201, { id: taskId, title: "Only required task fields" })).body;
+      const { createdAt: _taskCreatedAt, updatedAt: _taskUpdatedAt, projectId: personalId, ...taskFields } = result.task;
+      assert.deepEqual(taskFields, { id: taskId, title: "Only required task fields", description: "", status: "todo", priority: "medium", project: "Personal",
+        dueDate: null, completedAt: null, deletedAt: null, version: 1, isSample: false, subtasks: [], recurrence: "none", repeatAnchorDay: null,
+        generatedFrom: null, reminderAt: null, reminderDismissedAt: null });
+      assert.equal(result.nextTask, null);
+      const stored = await workspace(alice);
+      assert.equal(stored.projects.find(item => item.id === personalId)?.name, "Personal");
+      assert.deepEqual(taskIn(stored, taskId), result.task);
+    });
+
+    await check("partial project updates preserve omitted non-default metadata", async () => {
+      const original = (await expect<{ project: Project }>(alice, "POST", "/api/projects", 201, {
+        id: randomUUID(), name: "Project patch original", description: "Keep these project details.", color: "blue", targetDate: "2027-04-30",
+      })).body.project;
+      const renamed = (await expect<{ project: Project }>(alice, "PATCH", `/api/projects/${original.id}`, 200, {
+        version: original.version, name: "Project patch renamed",
+      })).body.project;
+      assert.deepEqual(renamed, { ...original, name: "Project patch renamed", version: original.version + 1, updatedAt: renamed.updatedAt });
+      const archived = (await expect<{ project: Project }>(alice, "PATCH", `/api/projects/${renamed.id}`, 200, {
+        version: renamed.version, archived: true,
+      })).body.project;
+      assert(archived.archivedAt);
+      assert.deepEqual(archived, { ...renamed, archivedAt: archived.archivedAt, version: renamed.version + 1, updatedAt: archived.updatedAt });
+      assert.deepEqual((await workspace(alice)).projects.find(item => item.id === original.id), archived);
+    });
+
+    await check("task title and reminder-only updates preserve omitted non-default fields", async () => {
+      const project = await createProject(alice, "Task patch project");
+      const original = (await createTask(alice, project, { title: "Task patch original", description: "Keep this task description.", status: "in_progress", priority: "high",
+        dueDate: "2027-01-10", recurrence: "weekly", reminderAt: "2027-01-09T09:00:00.000Z", subtasks: [{ id: randomUUID(), title: "Keep this subtask", done: true }] })).task;
+      const renamed = await patchTask(alice, original, { title: "Task patch renamed" });
+      assert.equal(renamed.nextTask, null);
+      assert.deepEqual(renamed.task, { ...original, title: "Task patch renamed", version: original.version + 1, updatedAt: renamed.task.updatedAt });
+      const dismissed = await patchTask(alice, renamed.task, { dismissReminder: true });
+      assert(dismissed.task.reminderDismissedAt);
+      assert.equal(dismissed.nextTask, null);
+      assert.deepEqual(dismissed.task, { ...renamed.task, reminderDismissedAt: dismissed.task.reminderDismissedAt, version: renamed.task.version + 1, updatedAt: dismissed.task.updatedAt });
+      assert.deepEqual(taskIn(await workspace(alice), original.id), dismissed.task);
     });
 
     await check("simultaneous optimistic updates allow one winner without lost writes", async () => {

@@ -6,7 +6,8 @@ export class WorkspaceError extends Error {
   constructor(public readonly status: number, message: string) { super(message); this.name = "WorkspaceError"; }
 }
 
-export const uuidSchema = z.string().uuid("Choose a valid record identifier.").transform(value => value.toLowerCase());
+// Preserve the existing UUID-shaped identifier contract across the Zod upgrade.
+export const uuidSchema = z.guid("Choose a valid record identifier.").transform(value => value.toLowerCase());
 export const versionSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD for the date.").refine(value => {
   const [year, month, day] = value.split("-").map(Number);
@@ -15,29 +16,48 @@ export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-D
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }, "Choose a valid calendar date.");
 
-export const projectFields = z.object({
+const projectFieldSchemas = {
   name: z.string().trim().min(1, "Give your project a name.").max(48, "Keep the project name to 48 characters or fewer."),
-  description: z.string().max(1000).default(""),
-  color: z.enum(PROJECT_COLORS).default("violet"),
-  targetDate: dateSchema.nullable().default(null),
+  description: z.string().max(1000),
+  color: z.enum(PROJECT_COLORS),
+  targetDate: dateSchema.nullable(),
+};
+export const projectFields = z.object({
+  ...projectFieldSchemas,
+  description: projectFieldSchemas.description.default(""),
+  color: projectFieldSchemas.color.default("violet"),
+  targetDate: projectFieldSchemas.targetDate.default(null),
 });
 export const createProjectSchema = projectFields.extend({ id: uuidSchema }).strict();
-export const patchProjectSchema = projectFields.partial().extend({ version: versionSchema, archived: z.boolean().optional() }).strict();
+// PATCH fields intentionally have no creation defaults: absent keys stay absent.
+export const patchProjectSchema = z.object(projectFieldSchemas).partial().extend({ version: versionSchema, archived: z.boolean().optional() }).strict();
 
-export const taskFields = z.object({
+const taskFieldSchemas = {
   title: z.string().trim().min(1, "Give your task a title.").max(160),
-  description: z.string().max(4000).default(""),
-  status: z.enum(["todo", "in_progress", "done"]).default("todo"),
-  priority: z.enum(["low", "medium", "high"]).default("medium"),
-  project: z.string().trim().min(1, "Choose or name a project.").max(48).default("Personal"),
-  projectId: uuidSchema.nullable().default(null),
-  dueDate: dateSchema.nullable().default(null),
-  subtasks: z.array(z.object({ id: z.string().min(1).max(80), title: z.string().trim().min(1).max(200), done: z.boolean() }).strict()).max(40).default([]),
-  recurrence: z.enum(["none", "daily", "weekly", "monthly"]).default("none"),
-  reminderAt: z.string().datetime({ offset: true }).transform(value => new Date(value).toISOString()).nullable().default(null),
+  description: z.string().max(4000),
+  status: z.enum(["todo", "in_progress", "done"]),
+  priority: z.enum(["low", "medium", "high"]),
+  project: z.string().trim().min(1, "Choose or name a project.").max(48),
+  projectId: uuidSchema.nullable(),
+  dueDate: dateSchema.nullable(),
+  subtasks: z.array(z.object({ id: z.string().min(1).max(80), title: z.string().trim().min(1).max(200), done: z.boolean() }).strict()).max(40),
+  recurrence: z.enum(["none", "daily", "weekly", "monthly"]),
+  reminderAt: z.string().datetime({ offset: true }).transform(value => new Date(value).toISOString()).nullable(),
+};
+export const taskFields = z.object({
+  ...taskFieldSchemas,
+  description: taskFieldSchemas.description.default(""),
+  status: taskFieldSchemas.status.default("todo"),
+  priority: taskFieldSchemas.priority.default("medium"),
+  project: taskFieldSchemas.project.default("Personal"),
+  projectId: taskFieldSchemas.projectId.default(null),
+  dueDate: taskFieldSchemas.dueDate.default(null),
+  subtasks: taskFieldSchemas.subtasks.default([]),
+  recurrence: taskFieldSchemas.recurrence.default("none"),
+  reminderAt: taskFieldSchemas.reminderAt.default(null),
 });
 export const createTaskSchema = taskFields.extend({ id: uuidSchema }).strict();
-export const patchTaskSchema = taskFields.partial().extend({ version: versionSchema, restore: z.boolean().optional(), dismissReminder: z.boolean().optional() }).strict();
+export const patchTaskSchema = z.object(taskFieldSchemas).partial().extend({ version: versionSchema, restore: z.boolean().optional(), dismissReminder: z.boolean().optional() }).strict();
 export const deleteTaskSchema = z.object({ version: versionSchema }).strict();
 export const sampleSchema = z.object({ today: dateSchema }).strict();
 
