@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+# One-time initial setup: verify live Neon before migrating the application schema.
+# After success, switch THIS Blueprint to render.yaml; retain the same service.
+services:
+  - type: web
+    name: daymark-api
+    runtime: node
+    plan: free
+    region: ohio
+    repo: https://github.com/balamuruganwebdeveloper/task-management
+    branch: backend
+    autoDeployTrigger: 'off'
+    buildCommand: >-
+      npm ci --include=dev && npm run build && npm run test:neon &&
+      APP_ORIGIN="${APP_ORIGIN:-$RENDER_EXTERNAL_URL}" npm run db:migrate
+    startCommand: >-
+      APP_ORIGIN="${APP_ORIGIN:-$RENDER_EXTERNAL_URL}" npm start
+    healthCheckPath: /readyz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: PG_SCHEMA
+        value: daymark
+      - key: PG_SSL
+        value: verify-full
+      - key: PG_POOL_MAX
+        value: "5"
+      - key: SERVE_FRONTEND
+        value: "false"
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true

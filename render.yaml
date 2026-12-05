@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+# Normal deployments. Use render.setup.yaml only for the initial verified setup.
+services:
+  - type: web
+    name: daymark-api
+    runtime: node
+    plan: free
+    region: ohio
+    repo: https://github.com/balamuruganwebdeveloper/task-management
+    branch: backend
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: >-
+      APP_ORIGIN="${APP_ORIGIN:-$RENDER_EXTERNAL_URL}" npm start
+    healthCheckPath: /readyz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: PG_SCHEMA
+        value: daymark
+      - key: PG_SSL
+        value: verify-full
+      - key: PG_POOL_MAX
+        value: "5"
+      - key: SERVE_FRONTEND
+        value: "false"
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
